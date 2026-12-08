@@ -19,21 +19,19 @@ jobs:
             build-essential bc bison flex libssl-dev libelf-dev git python3 file \
             gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
 
-      - name: Patch missing RF_TX_GAIN_OFFSET_8188GTV
+      - name: Patch missing RF_TX_GAIN_OFFSET_8188GTV and missing GTV headers
         run: |
           cd "$GITHUB_WORKSPACE/src"
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          p = Path("core/rtw_rf.c")
-          text = p.read_text(encoding="utf-8", errors="replace")
-
-          if "RF_TX_GAIN_OFFSET_8188GTV" not in text:
-              print("RF_TX_GAIN_OFFSET_8188GTV not present in core/rtw_rf.c")
-              raise SystemExit(0)
-
-          macro_block = """#ifndef RF_TX_GAIN_OFFSET_8188GTV
+          # 1. Патч core/rtw_rf.c для RF_TX_GAIN_OFFSET_8188GTV
+          rf_path = Path("core/rtw_rf.c")
+          if rf_path.exists():
+              text = rf_path.read_text(encoding="utf-8", errors="replace")
+              if "RF_TX_GAIN_OFFSET_8188GTV" in text:
+                  macro_block = """#ifndef RF_TX_GAIN_OFFSET_8188GTV
           #ifdef RF_TX_GAIN_OFFSET_8188F
           #define RF_TX_GAIN_OFFSET_8188GTV(offset) RF_TX_GAIN_OFFSET_8188F(offset)
           #else
@@ -41,19 +39,41 @@ jobs:
           #endif
           #endif
           """
+                  m = re.search(r"\bRF_TX_GAIN_OFFSET_8188GTV\b", text)
+                  if m:
+                      prefix = text[:m.start()]
+                      if "#define RF_TX_GAIN_OFFSET_8188GTV" not in prefix:
+                          line_start = text.rfind("\n", 0, m.start()) + 1
+                          text = text[:line_start] + macro_block + "\n" + text[line_start:]
+                          rf_path.write_text(text, encoding="utf-8")
+                          print("Patched core/rtw_rf.c for RF_TX_GAIN_OFFSET_8188GTV")
 
-          # Вставляем определение макроса прямо перед первым упоминанием RF_TX_GAIN_OFFSET_8188GTV,
-          # если его ещё нет выше в файле.
-          m = re.search(r"\bRF_TX_GAIN_OFFSET_8188GTV\b", text)
-          if m:
-              prefix = text[:m.start()]
-              if "#define RF_TX_GAIN_OFFSET_8188GTV" not in prefix:
-                  line_start = text.rfind("\n", 0, m.start()) + 1
-                  text = text[:line_start] + macro_block + "\n" + text[line_start:]
-                  p.write_text(text, encoding="utf-8")
-                  print("Inserted RF_TX_GAIN_OFFSET_8188GTV macro before first usage")
+          # 2. Создаём заглушки для недостающих заголовков rtl8188gtv/*.h
+          efuse_dir = Path("hal/efuse")
+          inc_pattern = re.compile(r'#\s*include\s*"([^"]*8188gtv[^"]*\.h)"', re.IGNORECASE)
+          for c_or_h in list(Path(".").rglob("*.[ch]")):
+              content = c_or_h.read_text(encoding="utf-8", errors="replace")
+              for match in inc_pattern.finditer(content):
+                  rel_hdr = match.group(1)
+                  candidates = [
+                      c_or_h.parent / rel_hdr,
+                      Path("include") / rel_hdr,
+                      Path("hal") / rel_hdr,
+                      efuse_dir / rel_hdr,
+                  ]
+                  if any(cand.exists() for cand in candidates):
+                      continue
+
+                  target = efuse_dir / rel_hdr if rel_hdr.startswith("rtl8188gtv/") else (Path("include") / rel_hdr)
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  if not target.exists():
+                      fallback_8188f = Path(str(target).replace("8188gtv", "8188f").replace("8188GTV", "8188F"))
+                      if fallback_8188f.exists():
+                          target.write_text(f'#include "../{fallback_8188f.relative_to(target.parent.parent)}"\n', encoding="utf-8")
+                      else:
+                          target.write_text("/* Auto-generated stub header for RTL8188GTV build */\n", encoding="utf-8")
+                      print(f"Created stub header: {target}")
           PY
-          grep -n -C 8 "RF_TX_GAIN_OFFSET_8188GTV" core/rtw_rf.c | head -n 30
 
       - name: Prepare kernel 4.9.37 ARMv7 (no SMP, no MODVERSIONS)
         run: |
