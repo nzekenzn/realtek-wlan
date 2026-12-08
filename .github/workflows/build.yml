@@ -19,6 +19,30 @@ jobs:
             build-essential bc bison flex libssl-dev libelf-dev git \
             gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
 
+      - name: Patch missing RF_TX_GAIN_OFFSET_8188GTV if needed
+        run: |
+          cd "$GITHUB_WORKSPACE/src"
+          if ! grep -rn "RF_TX_GAIN_OFFSET_8188GTV" include/ core/ hal/ os_dep/ platform/ >/dev/null 2>&1; then
+            python3 - <<'PY'
+          from pathlib import Path
+          p = Path("core/rtw_rf.c")
+          text = p.read_text(encoding="utf-8", errors="replace")
+          macro = """#ifndef RF_TX_GAIN_OFFSET_8188GTV
+          #ifdef RF_TX_GAIN_OFFSET_8188F
+          #define RF_TX_GAIN_OFFSET_8188GTV(offset) RF_TX_GAIN_OFFSET_8188F(offset)
+          #else
+          #define RF_TX_GAIN_OFFSET_8188GTV(offset) (offset)
+          #endif
+          #endif
+          """
+          anchor = "write_value = RF_TX_GAIN_OFFSET_8188GTV(offset);"
+          if anchor in text and "RF_TX_GAIN_OFFSET_8188GTV(offset)" not in text.split(anchor)[0]:
+              text = text.replace(anchor, macro + "\n\t\t" + anchor, 1)
+              p.write_text(text, encoding="utf-8")
+              print("Patched core/rtw_rf.c with RF_TX_GAIN_OFFSET_8188GTV fallback")
+          PY
+          fi
+
       - name: Prepare kernel 4.9.37 ARMv7 (no SMP)
         run: |
           git clone --depth 1 --branch v4.9.37 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git "$HOME/kernel-4.9.37"
@@ -38,7 +62,7 @@ jobs:
             KSRC="$HOME/kernel-4.9.37" \
             CONFIG_RTL8188GTV=y \
             HOSTCFLAGS="-fcommon" \
-            KCFLAGS="-march=armv7-a -fno-unwind-tables -fno-asynchronous-unwind-tables -Wno-restrict -Wno-address-of-packed-member -Wno-unused-but-set-variable -Wno-misleading-indentation" \
+            KCFLAGS="-march=armv7-a -fno-unwind-tables -fno-asynchronous-unwind-tables -Wno-restrict -Wno-address-of-packed-member -Wno-unused-but-set-variable -Wno-misleading-indentation -Wno-format-truncation -Wno-maybe-uninitialized" \
             AFLAGS="-march=armv7-a"
 
       - name: Upload artifact
