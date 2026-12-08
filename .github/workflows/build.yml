@@ -16,18 +16,24 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential bc bison flex libssl-dev libelf-dev git \
+            build-essential bc bison flex libssl-dev libelf-dev git python3 file \
             gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
 
-      - name: Patch missing RF_TX_GAIN_OFFSET_8188GTV if needed
+      - name: Patch missing RF_TX_GAIN_OFFSET_8188GTV
         run: |
           cd "$GITHUB_WORKSPACE/src"
-          if ! grep -rn "RF_TX_GAIN_OFFSET_8188GTV" include/ core/ hal/ os_dep/ platform/ >/dev/null 2>&1; then
-            python3 - <<'PY'
+          python3 - <<'PY'
           from pathlib import Path
+          import re
+
           p = Path("core/rtw_rf.c")
           text = p.read_text(encoding="utf-8", errors="replace")
-          macro = """#ifndef RF_TX_GAIN_OFFSET_8188GTV
+
+          if "RF_TX_GAIN_OFFSET_8188GTV" not in text:
+              print("RF_TX_GAIN_OFFSET_8188GTV not present in core/rtw_rf.c")
+              raise SystemExit(0)
+
+          macro_block = """#ifndef RF_TX_GAIN_OFFSET_8188GTV
           #ifdef RF_TX_GAIN_OFFSET_8188F
           #define RF_TX_GAIN_OFFSET_8188GTV(offset) RF_TX_GAIN_OFFSET_8188F(offset)
           #else
@@ -35,15 +41,21 @@ jobs:
           #endif
           #endif
           """
-          anchor = "write_value = RF_TX_GAIN_OFFSET_8188GTV(offset);"
-          if anchor in text and "RF_TX_GAIN_OFFSET_8188GTV(offset)" not in text.split(anchor)[0]:
-              text = text.replace(anchor, macro + "\n\t\t" + anchor, 1)
-              p.write_text(text, encoding="utf-8")
-              print("Patched core/rtw_rf.c with RF_TX_GAIN_OFFSET_8188GTV fallback")
-          PY
-          fi
 
-      - name: Prepare kernel 4.9.37 ARMv7 (no SMP)
+          # Вставляем определение макроса прямо перед первым упоминанием RF_TX_GAIN_OFFSET_8188GTV,
+          # если его ещё нет выше в файле.
+          m = re.search(r"\bRF_TX_GAIN_OFFSET_8188GTV\b", text)
+          if m:
+              prefix = text[:m.start()]
+              if "#define RF_TX_GAIN_OFFSET_8188GTV" not in prefix:
+                  line_start = text.rfind("\n", 0, m.start()) + 1
+                  text = text[:line_start] + macro_block + "\n" + text[line_start:]
+                  p.write_text(text, encoding="utf-8")
+                  print("Inserted RF_TX_GAIN_OFFSET_8188GTV macro before first usage")
+          PY
+          grep -n -C 8 "RF_TX_GAIN_OFFSET_8188GTV" core/rtw_rf.c | head -n 30
+
+      - name: Prepare kernel 4.9.37 ARMv7 (no SMP, no MODVERSIONS)
         run: |
           git clone --depth 1 --branch v4.9.37 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git "$HOME/kernel-4.9.37"
           cd "$HOME/kernel-4.9.37"
@@ -56,14 +68,22 @@ jobs:
       - name: Build 8188fu.ko
         run: |
           cd "$GITHUB_WORKSPACE/src"
+          WARN_SUPPRESS="-Wno-restrict -Wno-address-of-packed-member -Wno-unused-but-set-variable -Wno-misleading-indentation -Wno-format-truncation -Wno-maybe-uninitialized -Wno-strict-aliasing -Wno-int-conversion -Wno-error=implicit-function-declaration"
           make -j"$(nproc)" \
             ARCH=arm \
             CROSS_COMPILE=arm-linux-gnueabihf- \
             KSRC="$HOME/kernel-4.9.37" \
             CONFIG_RTL8188GTV=y \
             HOSTCFLAGS="-fcommon" \
-            KCFLAGS="-march=armv7-a -fno-unwind-tables -fno-asynchronous-unwind-tables -Wno-restrict -Wno-address-of-packed-member -Wno-unused-but-set-variable -Wno-misleading-indentation -Wno-format-truncation -Wno-maybe-uninitialized" \
+            KCFLAGS="-march=armv7-a -fno-unwind-tables -fno-asynchronous-unwind-tables $WARN_SUPPRESS" \
             AFLAGS="-march=armv7-a"
+
+      - name: Verify built module
+        run: |
+          cd "$GITHUB_WORKSPACE/src"
+          ls -lh 8188fu.ko
+          file 8188fu.ko
+          arm-linux-gnueabihf-nm -u 8188fu.ko | grep -E "unwind|018c|gtv" || true
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
