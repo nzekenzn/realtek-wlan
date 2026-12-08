@@ -36,6 +36,7 @@ jobs:
             ARCH=arm \
             CROSS_COMPILE=arm-linux-gnueabihf- \
             KSRC="$HOME/kernel-4.9.37" \
+            CONFIG_RTL8188GTV=y \
             HOSTCFLAGS="-fcommon" \
             KCFLAGS="-march=armv7-a -fno-unwind-tables -fno-asynchronous-unwind-tables -Wno-restrict -Wno-address-of-packed-member -Wno-unused-but-set-variable -Wno-misleading-indentation" \
             AFLAGS="-march=armv7-a"
